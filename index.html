@@ -76,6 +76,14 @@ textarea{min-height:110px;font-size:13px;font-family:ui-monospace,Menlo,Consolas
 .pcb small{display:block;font-size:10px;font-weight:700;margin-top:1px}
 .pcb.has{border-color:var(--gold);background:#2a2410;color:var(--gold)}
 .x{background:var(--p2);border-radius:8px;padding:4px 10px;color:var(--red);font-size:14px}
+.kpg{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.kpc{background:var(--p2);border:1px solid var(--line);border-radius:10px;padding:7px 0;color:var(--txt);font-size:15px;font-weight:700;min-height:58px}
+.kpc small{display:block;font-size:10px;font-weight:600;margin-top:2px}
+.kpc em{display:block;font-style:normal;font-size:10px;color:var(--gold)}
+.kpc.free{border-color:#25603a;color:var(--grn)}
+.kpc.ses{border-color:var(--gold);background:#2a2410;color:var(--gold)}
+.kpc.off{color:var(--mut);opacity:.6}
+.banner.row button{flex:none}
 </style>
 </head>
 <body>
@@ -83,6 +91,7 @@ textarea{min-height:110px;font-size:13px;font-family:ui-monospace,Menlo,Consolas
 <div id="app"></div>
 <nav id="nav">
   <button data-t="k" class="on"><span>💰</span>Kassa</button>
+  <button data-t="c"><span>🖥</span>Klub</button>
   <button data-t="o"><span>📦</span>Ombor</button>
   <button data-t="j"><span>🏦</span>Jamg'arma</button>
   <button data-t="h"><span>📒</span>Hisob</button>
@@ -233,6 +242,7 @@ function render(){
   var cb = (!CK && S.tab === "k") ? '<div class="banner">☁️ Bulut ulanmagan: Sozlamalar → Bulut. Ulamaguncha ma\'lumot faqat shu telefonda.</div>' : '';
   var banner = cb + (inTg ? "" : '<div class="banner">Telegram tashqarisida ochildi: ma\'lumot faqat shu brauzerda saqlanadi.</div>');
   if (S.tab === "k") a.innerHTML = banner + kassaView();
+  else if (S.tab === "c") a.innerHTML = banner + klView();
   else if (S.tab === "o") a.innerHTML = banner + omborView();
   else if (S.tab === "j") a.innerHTML = banner + (S.fund ? fundView() : jamView());
   else if (S.tab === "h") a.innerHTML = banner + hisobView();
@@ -854,20 +864,20 @@ function cloudDirty(name){
   d.forEach(function(x){ DIRTY[x] = 1; }); schedulePush();
 }
 function docData(n){
-  if (n === "kassa") return { ops: S.k, shifts: S.sh, products: S.pr, moves: S.mv, tabs: S.tabs };
+  if (n === "kassa") return { ops: S.k, shifts: S.sh, products: S.pr, moves: S.mv, tabs: S.tabs, settings: S.kset };
   if (n === "hisob") return { ops: S.h, cats: S.cats };
   return { funds: S.funds, ops: S.j };
 }
 function applyDoc(n, d){
   d = d || {};
-  if (n === "kassa"){ S.k = d.ops || []; S.sh = d.shifts || []; S.pr = d.products || []; S.mv = d.moves || []; S.tabs = d.tabs || []; }
+  if (n === "kassa"){ S.k = d.ops || []; S.sh = d.shifts || []; S.pr = d.products || []; S.mv = d.moves || []; S.tabs = d.tabs || []; if (d.settings) S.kset = d.settings; }
   else if (n === "hisob"){ S.h = d.ops || []; if (d.cats && d.cats.d && d.cats.r) S.cats = d.cats; }
   else { S.funds = d.funds || []; S.j = d.ops || []; }
 }
 function uni(a, b){ var seen = {}, r = []; (b || []).forEach(function(x){ seen[x.id] = 1; r.push(x); }); (a || []).forEach(function(x){ if (!seen[x.id]) r.push(x); }); return r; }
 function mergeInto(n, rd){
   rd = rd || {}; var ld = docData(n), m;
-  if (n === "kassa") m = { ops: uni(ld.ops, rd.ops), shifts: uni(ld.shifts, rd.shifts), products: uni(ld.products, rd.products), moves: uni(ld.moves, rd.moves), tabs: uni(ld.tabs, rd.tabs) };
+  if (n === "kassa") m = { ops: uni(ld.ops, rd.ops), shifts: uni(ld.shifts, rd.shifts), products: uni(ld.products, rd.products), moves: uni(ld.moves, rd.moves), tabs: uni(ld.tabs, rd.tabs), settings: rd.settings || ld.settings };
   else if (n === "hisob"){
     var c = { d: ((rd.cats && rd.cats.d) || []).slice(), r: ((rd.cats && rd.cats.r) || []).slice() };
     ["d", "r"].forEach(function(k){ (ld.cats[k] || []).forEach(function(x){ if (c[k].indexOf(x) < 0) c[k].push(x); }); });
@@ -965,11 +975,338 @@ function cloudClick(t){
   else if (c === "off"){ CK = ""; store.set("cfg", ""); SYNCED = {}; DIRTY = {}; saveRevs(); render(); toast("Bulut uzildi"); }
   return true;
 }
+/* ================= KLUB — kompyuterdagi C++ kassani telefondan boshqarish =================
+   Bulutdagi "club" hujjati: kassa holati (faqat o'qiladi). "cmd" hujjati: imzolangan buyruqlar.
+   Imzo kaliti = sha256("MAJOR-kod|" + admin kodi). Kodning o'zi saqlanmaydi va hech qayerga yuborilmaydi. */
+var CL = null, CLREV = 0, AK = "", KPEND = {}, clBusy = false, clTried = false;
+S.cseg = "pc"; S.cst = "today"; S.cpay = "";
+function klNow(){ return Math.floor(Date.now() / 1000); }
+function klAge(){ return CL && CL.t ? klNow() - CL.t : 1e9; }
+function klDur(s){ s = Math.max(0, Math.round(s)); var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? h + " soat" + (m ? " " + m + " daq" : "") : m + " daq"; }
+function klHMS(s){ s = Math.max(0, Math.round(s)); var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ":" + pad(m) : String(m)) + ":" + pad(x); }
+function klPc(n){ return CL && CL.pcs ? CL.pcs[n - 1] : null; }
+function klLeft(p){ var g = Math.max(0, klNow() - (CL.t || klNow())); return p.mode === "limit" ? Math.max(0, p.left - g) : p.el + g; }
+function klZoneNames(){ return ((CL && CL.settings && CL.settings.zones) || []).map(function(z){ return z.name; }); }
+
+/* --- imzo (Python json.dumps(sort_keys=True, ensure_ascii=True, separators=(",", ":")) bilan bir xil matn) --- */
+function klStr(s){ return JSON.stringify(String(s)).replace(/[\u007f-￿]/g, function(c){ return "\\u" + ("000" + c.charCodeAt(0).toString(16)).slice(-4); }); }
+function klArgs(o){
+  if (o === null || o === undefined) return "null";
+  if (Array.isArray(o)) return "[" + o.map(klArgs).join(",") + "]";
+  if (typeof o === "object") return "{" + Object.keys(o).sort().map(function(k){ return klStr(k) + ":" + klArgs(o[k]); }).join(",") + "}";
+  if (typeof o === "string") return klStr(o);
+  return JSON.stringify(o);
+}
+function klHex(b){ return Array.prototype.map.call(new Uint8Array(b), function(x){ return (x < 16 ? "0" : "") + x.toString(16); }).join(""); }
+function klSha(s){ return crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)).then(klHex); }
+function klHmac(key, msg){
+  var e = new TextEncoder();
+  return crypto.subtle.importKey("raw", e.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+    .then(function(k){ return crypto.subtle.sign("HMAC", k, e.encode(msg)); }).then(klHex);
+}
+store.get(["akey"]).then(function(v){ AK = (v.akey || "").trim(); if (S.tab === "c" && !sheetOpen()) render(); }, function(){});
+
+function klSend(cmd, args, label){
+  if (!AK){ klCodeSheet(); return Promise.resolve(false); }
+  if (!CL || klAge() > 120){ toast("Kassa javob bermayapti — buyruq yuborilmadi", true); return Promise.resolve(false); }
+  var id = "m" + newId(), t = klNow();
+  return klHmac(AK, id + "|" + t + "|" + cmd + "|" + klArgs(args)).then(function(sig){
+    var c = { id: id, t: t, cmd: cmd, args: args, sig: sig };
+    return cfetch("cmd").then(function(v){
+      var list = [];
+      try { list = (v && v.json) ? (JSON.parse(v.json).cmds || []) : []; } catch(e){ list = []; }
+      list = list.filter(function(x){ return x && x.t > t - 900; }).slice(-50);
+      list.push(c);
+      var rev = Math.max(Date.now(), ((v && v.rev) || 0) + 1);
+      return cfetch("cmd", { method: "PUT", body: JSON.stringify({ rev: rev, json: JSON.stringify({ cmds: list }) }) });
+    });
+  }).then(function(){
+    KPEND[id] = { label: label, at: Date.now() };
+    toast("⏳ " + label + " — kassaga yuborildi");
+    setTimeout(klPoll, 1500);
+    return true;
+  }, function(e){ toast("Yuborilmadi: " + (e.message || e), true); return false; });
+}
+function klResults(){
+  ((CL && CL.results) || []).forEach(function(r){
+    if (!KPEND[r.id]) return;
+    delete KPEND[r.id];
+    toast((r.ok ? "✅ " : "⚠️ ") + r.msg, !r.ok);
+    if (!r.ok && /imzo/.test(r.msg)){ AK = ""; store.set("akey", ""); }
+  });
+  Object.keys(KPEND).forEach(function(id){
+    if (Date.now() - KPEND[id].at > 45000){ toast("Kassa javob bermadi: " + KPEND[id].label, true); delete KPEND[id]; }
+  });
+}
+function klPoll(){
+  if (!CK || clBusy || document.hidden) return;
+  if (S.tab !== "c" && !Object.keys(KPEND).length) return;
+  clBusy = true;
+  cfetch("club/rev").then(function(r){
+    if (r == null || r === CLREV) return;
+    return pullDoc("club").then(function(v){
+      if (!v) return;
+      CL = v.data; CLREV = v.rev; klResults();
+      if (S.tab === "c" && !sheetOpen() && S.cseg !== "pr") render();
+    });
+  }).then(function(){ klResults(); }, function(){}).then(function(){ clBusy = false; var first = !clTried; clTried = true; if (first && S.tab === "c" && !sheetOpen()) render(); });
+}
+setInterval(klPoll, 3000);
+setInterval(function(){ if (S.tab === "c" && S.cseg === "pc" && !sheetOpen() && CL) render(); }, 1000);
+
+/* --- ekran --- */
+function klStat(){
+  var a = klAge(), d = new Date(CL.t * 1000), tm = pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  var h = a < 90 ? '<span class="pos">● Kassa ulangan</span> <span class="mut">· ' + tm + '</span>'
+                 : '<span class="neg">● Kassa javob bermayapti</span> <span class="mut">· oxirgi: ' + ddmm(iso(d)).slice(0, 5) + ' ' + tm.slice(0, 5) + '</span>';
+  if (CL.test) h += ' <span class="mut">· SINOV rejimi</span>';
+  if (!CL.net) h += '<div class="neg" style="font-size:13px">Kassada tarmoq ishlamayapti — kompyuterlarni boshqarib bo\'lmaydi</div>';
+  if (!CL.shift_open) h += '<div class="mut">Kassa yopiq: to\'lov va balans uchun kompyuterda kassani oching</div>';
+  return h;
+}
+function klView(){
+  var h = '<h1>KLUB</h1>';
+  if (!CK) return h + '<div class="empty">Avval Sozlamalar → Bulut orqali ulaning.</div>';
+  if (!CL && !clTried) return h + '<div class="empty">Yuklanmoqda…</div>';
+  if (!CL) return h + '<div class="card mut">Kompyuterdagi C++ kassa hali ma\'lumot yubormagan. U haqiqiy rejimda ishlaganda bu yerda kompyuterlar, mijozlar, statistika va narxlar ko\'rinadi.</div>';
+  h += '<div style="margin-bottom:10px">' + klStat() + '</div>';
+  if (!AK) h += '<div class="banner row"><span>🔒 Boshqarish uchun admin kodini kiriting</span><button class="btn sm" data-kl="code">Kiritish</button></div>';
+  h += '<div class="seg" style="margin-bottom:12px">' + [["pc", "PC"], ["acc", "Mijozlar"], ["st", "Statistika"], ["pr", "Narxlar"]].map(function(x){
+    return '<button data-kl="seg:' + x[0] + '" class="' + (S.cseg === x[0] ? "on" : "") + '">' + x[1] + '</button>'; }).join("") + '</div>';
+  if (S.cseg === "acc") h += klAccView();
+  else if (S.cseg === "st") h += klStView();
+  else if (S.cseg === "pr") h += klPrView();
+  else h += klPcView();
+  if (AK) h += '<div class="mut" style="margin-top:18px;text-align:center"><button class="back" data-kl="nocode">🔒 Admin kodini bu telefondan o\'chirish</button></div>';
+  return h;
+}
+function klPcView(){
+  var ses = 0, free = 0, off = 0, h = '<div class="kpg">';
+  CL.pcs.forEach(function(p){
+    var cls, sub;
+    if (p.st === "session"){ ses++; cls = "ses"; sub = p.mode === "limit" ? klHMS(klLeft(p)) : "∞ " + klHMS(klLeft(p)); }
+    else if (p.on){ free++; cls = "free"; sub = "bo'sh"; }
+    else { off++; cls = "off"; sub = "o'chiq"; }
+    h += '<button class="kpc ' + cls + '" data-kl="pc:' + p.n + '">' + p.n + '<small>' + sub + '</small>' + (p.debt ? '<em>' + fmt(p.debt) + '</em>' : '') + '</button>';
+  });
+  h += '</div><div class="mut" style="margin-top:10px">Seansda: <b class="pos" style="color:var(--gold)">' + ses + '</b> · Bo\'sh: <b class="pos">' + free + '</b> · O\'chiq: <b>' + off + '</b></div>';
+  var rs = (CL.results || []).slice(-5).reverse();
+  if (rs.length){
+    h += '<h2>Oxirgi buyruqlar</h2><div class="card">';
+    rs.forEach(function(r){ h += '<div class="op" style="cursor:default"><div class="l"><div class="' + (r.ok ? "" : "neg") + '">' + esc(r.msg) + '</div><div class="mut">' + esc(r.dt) + '</div></div></div>'; });
+    h += '</div>';
+  }
+  return h;
+}
+function klAccView(){
+  var a = (CL.accounts || []).slice().sort(function(x, y){ return String(x.name || x.login).localeCompare(String(y.name || y.login)); });
+  if (!a.length) return '<div class="empty">Mijoz hisoblari yo\'q</div>';
+  var h = '<div class="card">';
+  a.forEach(function(x){
+    h += '<div class="op" data-kl="acc:' + x.id + '"><div class="l"><div>' + esc(x.name || x.login) + '</div><div class="mut">' + esc(x.login) + (x.pc ? ' · 🖥 PC ' + x.pc + ' da' : '') + '</div></div><b>' + fmt(x.balance) + '</b></div>';
+  });
+  return h + '</div>';
+}
+function klStView(){
+  var st = (CL.stats || {})[S.cst] || {}, h = '<div class="seg" style="margin-bottom:12px">' + [["today", "Bugun"], ["7", "7 kun"], ["30", "30 kun"]].map(function(x){
+    return '<button data-kl="st:' + x[0] + '" class="' + (S.cst === x[0] ? "on" : "") + '">' + x[1] + '</button>'; }).join("") + '</div>';
+  h += '<div class="card"><div class="mut">Jami tushum</div><div class="big">' + fmt(st.total) + ' <span style="font-size:15px">so\'m</span></div></div>';
+  h += '<div class="grid2"><div class="tile"><span class="mut">Kompyuter</span><b>' + fmt(st.komp) + '</b></div><div class="tile"><span class="mut">Bar</span><b>' + fmt(st.bar) + '</b></div>' +
+       '<div class="tile"><span class="mut">Naqt</span><b>' + fmt(st.naqt) + '</b></div><div class="tile"><span class="mut">Karta</span><b>' + fmt(st.karta) + '</b></div>' +
+       '<div class="tile"><span class="mut">Seanslar</span><b>' + fmt(st.sessions) + '</b></div><div class="tile"><span class="mut">O\'ynalgan vaqt</span><b>' + klDur(st.secs) + '</b></div></div>';
+  if ((st.games || []).length){
+    h += '<h2>O\'yinlar (ochilishlar soni)</h2><div class="card">';
+    st.games.forEach(function(g){ h += '<div class="cat"><span>' + esc(g[0]) + '</span><b>' + g[1] + '</b></div>'; });
+    h += '</div>';
+  }
+  var pcs = (st.pcs || []).filter(function(p){ return p.sum > 0 || p.secs > 0; }).sort(function(a, b){ return b.sum - a.sum; }).slice(0, 10);
+  if (pcs.length){
+    h += '<h2>Eng ko\'p ishlagan kompyuterlar</h2><div class="card">';
+    pcs.forEach(function(p){ h += '<div class="cat"><span>PC ' + p.pc + ' <span class="mut">· ' + klDur(p.secs) + '</span></span><b>' + fmt(p.sum) + '</b></div>'; });
+    h += '</div>';
+  }
+  return h;
+}
+function klRanges(ps){
+  ps = ps.slice().sort(function(a, b){ return a - b; }); var out = [], i = 0;
+  while (i < ps.length){ var j = i; while (j + 1 < ps.length && ps[j + 1] === ps[j] + 1) j++; out.push(j > i ? ps[i] + "-" + ps[j] : String(ps[i])); i = j + 1; }
+  return out.join(", ");
+}
+function klZonesText(zs){ return (zs || []).map(function(z){ return z.name + "; " + klRanges(z.pcs || []) + "; " + z.rate + "; " + (z.night_rate || 0); }).join("\n"); }
+function klParseZones(txt){
+  var out = [], err = "";
+  txt.split("\n").forEach(function(l, i){
+    l = l.trim(); if (!l || err) return;
+    var p = l.split(";").map(function(s){ return s.trim(); });
+    if (p.length < 3 || !p[0]){ err = (i + 1) + "-qator: «Nomi; PC lar; narx; tungi narx» ko'rinishida yozing"; return; }
+    var pcs = [];
+    p[1].split(",").forEach(function(x){
+      x = x.trim(); if (!x) return;
+      var m = x.match(/^(\d+)\s*-\s*(\d+)$/);
+      if (m){ for (var k = +m[1]; k <= +m[2] && k <= 999; k++) if (pcs.indexOf(k) < 0) pcs.push(k); }
+      else if (/^\d+$/.test(x)){ if (pcs.indexOf(+x) < 0) pcs.push(+x); }
+      else err = (i + 1) + "-qator: PC raqamlari noto'g'ri («1-5, 8» kabi)";
+    });
+    var r = parseSum(p[2]), nr = p[3] ? (/^0+$/.test(p[3]) ? 0 : parseSum(p[3])) : 0;
+    if (!err && (!pcs.length || !r)) err = (i + 1) + "-qator: PC lar va narxni kiriting";
+    if (!err && p[3] && !/^0+$/.test(p[3]) && !nr) err = (i + 1) + "-qator: tungi narx noto'g'ri";
+    if (!err) out.push({ name: p[0].slice(0, 40), pcs: pcs.sort(function(a, b){ return a - b; }), rate: r, night_rate: nr });
+  });
+  return { z: out, err: err };
+}
+function klPrView(){
+  var s = CL.settings || {}, h = '<div class="card">';
+  [["rate", "1 soat narxi (oddiy zona)"], ["night_rate", "Tungi narx, 1 soat (0 = yo'q)"], ["night_from", "Tun boshlanishi (soat 0–23)"], ["night_to", "Tun tugashi (soat 0–23)"], ["round", "Yaxlitlash (so'm)"]].forEach(function(f){
+    h += '<label>' + f[1] + '</label><input id="kp_' + f[0] + '" inputmode="numeric" value="' + esc(s[f[0]]) + '">';
+  });
+  h += '<label>ZONALAR — har qatorda: Nomi; PC lar; narx; tungi narx</label><textarea id="kp_zones" placeholder="VIP; 1-5, 8; 15000; 12000">' + esc(klZonesText(s.zones)) + '</textarea>';
+  h += '<div class="acts"><button class="btn" data-kl="savepr">💾 Narxlarni saqlash</button></div></div>';
+  h += '<h2>Paketlar</h2><div class="card">';
+  (CL.packages || []).forEach(function(p){
+    h += '<div class="op" data-kl="pk:' + p.id + '"><div class="l"><div>' + esc(p.name) + '</div><div class="mut">' + klDur(p.secs) + (p.zone ? ' · ' + esc(p.zone) + ' zonasi' : '') + '</div></div><b>' + fmt(p.price) + '</b></div>';
+  });
+  if (!(CL.packages || []).length) h += '<div class="mut">Paket yo\'q</div>';
+  h += '<div class="acts"><button class="btn ghost" data-kl="pk:new">➕ Yangi paket</button></div></div>';
+  return h;
+}
+
+/* --- pastki oynalar --- */
+function klArm(btn, fn){ var armed = false, t0 = btn.textContent; btn.onclick = function(){ if (!armed){ armed = true; btn.textContent = "Tasdiqlang: yana bosing"; setTimeout(function(){ armed = false; btn.textContent = t0; }, 3500); } else fn(); }; }
+function klCodeSheet(){
+  openSheet('<h3>🔒 Admin kodi</h3><div class="mut">Kompyuterdagi kassaning administrator kodi. Kodning o\'zi saqlanmaydi: telefonda faqat undan olingan imzo kaliti qoladi. Kod noto\'g\'ri bo\'lsa kassa buyruqni bajarmaydi.</div>' +
+    '<label>KOD</label><input id="kcode" type="password" autocomplete="off"><div class="acts"><button class="btn" id="kcok">Saqlash</button></div>');
+  $("#kcode").focus();
+  $("#kcok").onclick = function(){
+    var c = $("#kcode").value.trim(); if (!c){ toast("Kodni kiriting", true); return; }
+    if (!window.crypto || !crypto.subtle){ toast("Bu telefonda shifrlash ishlamaydi", true); return; }
+    klSha("MAJOR-kod|" + c).then(function(k){ AK = k; store.set("akey", k); closeSheet(); render(); toast("Saqlandi"); });
+  };
+}
+function klPaySeg(){
+  return '<label>TO\'LOV</label><div class="seg">' + [["", "Keyin"], ["naqt", "Naqt"], ["karta", "Karta"]].map(function(x){
+    return '<button data-kl="pay:' + x[0] + '" class="' + (S.cpay === x[0] ? "on" : "") + '">' + x[1] + '</button>'; }).join("") + '</div>';
+}
+function klPcSheet(n){
+  var p = klPc(n); if (!p) return;
+  S.klpc = n;
+  var h = '<h3>🖥 PC ' + n + (p.zone && p.zone !== "Oddiy" ? ' <span class="mut">· ' + esc(p.zone) + '</span>' : '') + '</h3>';
+  if (p.st === "session"){
+    h += '<div class="big" style="font-size:26px">' + (p.mode === "limit" ? klHMS(klLeft(p)) + ' <span style="font-size:14px">qoldi</span>' : '∞ ' + klHMS(klLeft(p)) + ' <span style="font-size:14px">o\'tdi (ochiq seans)</span>') + '</div>';
+    if (p.acct) h += '<div class="mut">Mijoz hisobi: ' + esc(p.acct) + '</div>';
+  } else h += '<div class="mut" style="font-size:16px">' + (p.on ? "Bo'sh (yoqilgan)" : "O'chiq") + '</div>';
+  if (p.debt) h += '<div class="mut">Hisobda: <b style="color:var(--gold)">' + fmt(p.debt) + '</b> so\'m</div>';
+  if (!p.on){
+    h += p.wake ? '<div class="acts"><button class="btn" id="kw">⚡ Yoqish</button></div>' : '<div class="mut" style="margin-top:10px">Masofadan yoqib bo\'lmaydi (MAC manzil noma\'lum): bir marta qo\'lda yoqing.</div>';
+  } else if (p.st === "session"){
+    if (p.mode === "limit" && !p.acct) h += '<label>VAQT QO\'SHISH</label><div class="grid2" style="grid-template-columns:repeat(3,1fr)"><button class="btn ghost" data-kl="add:15">+15 daq</button><button class="btn ghost" data-kl="add:30">+30 daq</button><button class="btn ghost" data-kl="add:60">+1 soat</button></div>';
+    h += '<div class="acts"><button class="btn red" id="kstop">■ Seansni to\'xtatish</button></div>';
+  } else {
+    h += '<label>VAQT (daqiqa)</label><input id="kmin" inputmode="numeric" placeholder="masalan 60">' +
+         '<div class="chips" style="grid-template-columns:repeat(4,1fr)">' + [30, 60, 120, 180].map(function(m){ return '<button type="button" data-kl="min:' + m + '">' + klDur(m * 60) + '</button>'; }).join("") + '</div>';
+    h += klPaySeg();
+    h += '<div class="acts"><button class="btn grn" id="kstart">▶ Boshlash</button><button class="btn ghost" id="kopen">∞ Ochiq seans</button></div>';
+    var pk = (CL.packages || []).filter(function(x){ return !x.zone || x.zone === p.zone; });
+    if (pk.length){
+      h += '<label>PAKETLAR</label><div class="card" style="margin:0">';
+      pk.forEach(function(x){ h += '<div class="op" data-kl="spk:' + x.id + '"><div class="l"><div>' + esc(x.name) + '</div><div class="mut">' + klDur(x.secs) + '</div></div><b>' + fmt(x.price) + '</b></div>'; });
+      h += '</div>';
+    }
+  }
+  if (p.on){
+    h += '<label>EKRANGA XABAR</label><div class="row"><input id="kmsg" maxlength="200" placeholder="Matn"><button class="btn sm" id="kmsgb">Yuborish</button></div>';
+    h += '<div class="grid2" style="margin-top:14px"><button class="btn ghost" id="koff">🔌 O\'chirish</button><button class="btn ghost" id="kreb">↻ Qayta yoqish</button></div>';
+    if (p.st === "session") h += '<div class="mut" style="margin-top:6px">O\'chirishda seans to\'xtatilib, vaqt puli hisoblanadi.</div>';
+  }
+  openSheet(h);
+  var go = function(cmd, args, label){ klSend(cmd, args, label).then(function(ok){ if (ok) closeSheet(); }); };
+  if ($("#kw")) $("#kw").onclick = function(){ go("wake", { pc: n }, "PC " + n + " yoqish"); };
+  if ($("#kstop")) klArm($("#kstop"), function(){ go("session_stop", { pc: n }, "PC " + n + " to'xtatish"); });
+  if ($("#kstart")) $("#kstart").onclick = function(){
+    var m = parseInt($("#kmin").value, 10);
+    if (!(m >= 1 && m <= 1440)){ toast("Vaqtni daqiqada kiriting (1–1440)", true); return; }
+    var a = { pc: n, mins: m }; if (S.cpay) a.pay = S.cpay;
+    go("session_start", a, "PC " + n + ": " + klDur(m * 60));
+  };
+  if ($("#kopen")) $("#kopen").onclick = function(){ go("session_start", { pc: n, open: true }, "PC " + n + ": ochiq seans"); };
+  if ($("#kmsgb")) $("#kmsgb").onclick = function(){ var t = $("#kmsg").value.trim(); if (!t){ toast("Matn yozing", true); return; } go("message", { pc: n, text: t }, "PC " + n + " ga xabar"); };
+  if ($("#koff")) klArm($("#koff"), function(){ go("shutdown", { pc: n }, "PC " + n + " o'chirish"); });
+  if ($("#kreb")) klArm($("#kreb"), function(){ go("restart", { pc: n }, "PC " + n + " qayta yoqish"); });
+}
+function klAccSheet(id){
+  var x = (CL.accounts || []).filter(function(a){ return String(a.id) === String(id); })[0]; if (!x) return;
+  if (!S.capay) S.capay = "naqt";
+  var draw = function(){
+    openSheet('<h3>👤 ' + esc(x.name || x.login) + '</h3><div class="mut">' + esc(x.login) + '</div><div class="big" style="font-size:26px;margin-top:6px">' + fmt(x.balance) + ' <span style="font-size:14px">so\'m</span></div>' +
+      '<label>BALANSNI TO\'LDIRISH (so\'m)</label><input id="fsum" inputmode="numeric" placeholder="0">' + chipsHtml() +
+      '<label>TO\'LOV</label><div class="seg">' + [["naqt", "Naqt"], ["karta", "Karta"]].map(function(p){ return '<button data-kl="apay:' + p[0] + '" class="' + (S.capay === p[0] ? "on" : "") + '">' + p[1] + '</button>'; }).join("") + '</div>' +
+      '<div class="acts"><button class="btn grn" id="ktop">➕ To\'ldirish</button></div>');
+    bindChips();
+    $("#ktop").onclick = function(){
+      var v = parseSum($("#fsum").value); if (!v){ toast("Summani kiriting", true); return; }
+      klSend("topup", { aid: x.id, sum: v, pay: S.capay }, (x.login || "mijoz") + ": +" + fmt(v)).then(function(ok){ if (ok) closeSheet(); });
+    };
+  };
+  S.klacc = draw; draw();
+}
+function klPkSheet(id){
+  var p = id === "new" ? { name: "", secs: 3600, price: 0, zone: "" } : (CL.packages || []).filter(function(x){ return String(x.id) === String(id); })[0]; if (!p) return;
+  var zs = [""].concat(klZoneNames());
+  var h = '<h3>' + (id === "new" ? "Yangi paket" : "Paket") + '</h3><label>NOMI</label><input id="kpn" maxlength="60" value="' + esc(p.name) + '">' +
+    '<label>VAQT (daqiqa)</label><input id="kpm" inputmode="numeric" value="' + Math.round(p.secs / 60) + '">' +
+    '<label>NARXI (so\'m)</label><input id="kpp" inputmode="numeric" value="' + (p.price || "") + '">' +
+    '<label>ZONA</label><select id="kpz">' + zs.map(function(z){ return '<option value="' + esc(z) + '"' + (z === (p.zone || "") ? " selected" : "") + '>' + (z ? esc(z) : "Hamma kompyuterlar") + '</option>'; }).join("") + '</select>' +
+    '<div class="acts"><button class="btn" id="kps">💾 Saqlash</button></div>' + (id === "new" ? "" : '<div class="acts"><button class="btn red" id="kpd">🗑 O\'chirish</button></div>');
+  openSheet(h);
+  $("#kps").onclick = function(){
+    var a = { name: $("#kpn").value.trim(), mins: parseInt($("#kpm").value, 10), price: parseInt(String($("#kpp").value).replace(/\s/g, ""), 10), zone: $("#kpz").value };
+    if (!a.name || !(a.mins >= 1 && a.mins <= 1440) || !(a.price >= 0)){ toast("Nomi, vaqt (1–1440 daq) va narxni to'g'ri kiriting", true); return; }
+    if (id !== "new") a.id = p.id;
+    klSend("pack_save", a, "Paket: " + a.name).then(function(ok){ if (ok) closeSheet(); });
+  };
+  if ($("#kpd")) klArm($("#kpd"), function(){ klSend("pack_delete", { id: p.id }, "Paket o'chirish: " + p.name).then(function(ok){ if (ok) closeSheet(); }); });
+}
+function klSavePrices(){
+  var a = {}, bad = "";
+  [["rate", 1, 10000000], ["night_rate", 0, 10000000], ["night_from", 0, 23], ["night_to", 0, 23], ["round", 1, 1000000]].forEach(function(f){
+    var v = parseInt(String($("#kp_" + f[0]).value).replace(/\s/g, ""), 10);
+    if (!(v >= f[1] && v <= f[2])) bad = bad || f[0];
+    a[f[0]] = v;
+  });
+  if (bad){ toast("Raqamlarni to'g'ri kiriting (narx > 0, tun soatlari 0–23)", true); return; }
+  var z = klParseZones($("#kp_zones").value);
+  if (z.err){ toast(z.err, true); return; }
+  a.zones = z.z;
+  klSend("prices", a, "Narxlar");
+}
+function klClick(t){
+  var v = t.dataset.kl; if (!v) return false;
+  var i = v.indexOf(":"), c = i < 0 ? v : v.slice(0, i), x = i < 0 ? "" : v.slice(i + 1);
+  if (c === "seg"){ S.cseg = x; render(); }
+  else if (c === "st"){ S.cst = x; render(); }
+  else if (c === "code") klCodeSheet();
+  else if (c === "nocode"){ AK = ""; store.set("akey", ""); render(); toast("Admin kodi bu telefondan o'chirildi"); }
+  else if (c === "pc") klPcSheet(+x);
+  else if (c === "acc") klAccSheet(x);
+  else if (c === "pk") klPkSheet(x);
+  else if (c === "savepr") klSavePrices();
+  else if (c === "pay"){ S.cpay = x; [].forEach.call(document.querySelectorAll('[data-kl^="pay:"]'), function(b){ b.classList.toggle("on", b.dataset.kl === v); }); }
+  else if (c === "apay"){ S.capay = x; [].forEach.call(document.querySelectorAll('[data-kl^="apay:"]'), function(b){ b.classList.toggle("on", b.dataset.kl === v); }); }
+  else if (c === "min"){ $("#kmin").value = x; }
+  else if (c === "add"){ var n = S.klpc; klSend("session_add", { pc: n, mins: +x }, "PC " + n + ": +" + klDur(+x * 60)).then(function(ok){ if (ok) closeSheet(); }); }
+  else if (c === "spk"){
+    var n2 = S.klpc, pk = (CL.packages || []).filter(function(p){ return String(p.id) === x; })[0]; if (!pk) return true;
+    var a = { pc: n2, pack: pk.id }; if (S.cpay) a.pay = S.cpay;
+    klSend("session_start", a, "PC " + n2 + ": " + pk.name).then(function(ok){ if (ok) closeSheet(); });
+  }
+  return true;
+}
+
 /* ================= hodisalar ================= */
 document.addEventListener("click", function(e){
-  var t = e.target.closest("button,[data-fund],[data-jop],[data-hop],[data-kop],[data-ksh],[data-prod],[data-pc]"); if (!t) return;
+  var t = e.target.closest("button,[data-fund],[data-jop],[data-hop],[data-kop],[data-ksh],[data-prod],[data-pc],[data-kl]"); if (!t) return;
   if (t.closest("nav")){ S.tab = t.dataset.t; S.fund = null; S.more = 40; closeSheet(); render(); window.scrollTo(0, 0); return; }
   if (kassaClick(t)) return;
+  if (klClick(t)) return;
   if (t.dataset.fund){ S.fund = t.dataset.fund; S.more = 40; render(); window.scrollTo(0, 0); }
   else if (t.id === "back"){ S.fund = null; render(); }
   else if (t.id === "newFund") fundSheet(null);
