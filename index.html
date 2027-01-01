@@ -139,7 +139,7 @@ function saveName(name, obj){   // bo'laklab saqlash (Telegram: 1 qiymat <= 4096
       var rm = []; for (var j = n; j < old; j++) rm.push(name + "_c" + j);
       CNT[name] = n; return store.del(rm);
     });
-  }).catch(function(e){ toast("Saqlanmadi! Internetni tekshiring va qayta urining.", true); throw e; });
+  }).catch(function(){ toast(CK && pendSaved ? "Internet yo'q: yozuv telefonda saqlandi, internet kelganda o'zi yuboriladi." : "Saqlanmadi! Internetni tekshiring va qayta urining.", true); });
   return queue;
 }
 function loadAll(){
@@ -236,11 +236,13 @@ function ddmm(s){ return s.slice(8, 10) + "." + s.slice(5, 7) + "." + s.slice(0,
 
 /* ================= ekranlar ================= */
 function render(){
-  var a = $("#app");
+  var a = $("#app"); LATER = false;
+  if (S.fail){ a.innerHTML = '<h1>MAJOR</h1><div class="empty">Ma\'lumotni o\'qib bo\'lmadi. Internetni tekshiring.</div><button class="btn" id="retry">🔄 Qayta urinish</button>'; $("#retry").onclick = function(){ S.fail = false; render(); boot(); }; return; }
   if (!S.ready){ a.innerHTML = '<h1>MAJOR</h1><div class="empty">Yuklanmoqda…</div>'; return; }
   [].forEach.call(document.querySelectorAll("nav button"), function(b){ b.classList.toggle("on", b.dataset.t === S.tab); });
   var cb = (!CK && S.tab === "k") ? '<div class="banner">☁️ Bulut ulanmagan: Sozlamalar → Bulut. Ulamaguncha ma\'lumot faqat shu telefonda.</div>' : '';
   var banner = cb + (inTg ? "" : '<div class="banner">Telegram tashqarisida ochildi: ma\'lumot faqat shu brauzerda saqlanadi.</div>');
+  if (CK && cloudErr && hasUnsent()) banner += '<div class="banner">⏳ Yuborilmagan yozuvlar bor. Ular telefonda saqlangan, internet kelganda o\'zi yuboriladi.</div>';
   if (S.tab === "k") a.innerHTML = banner + kassaView();
   else if (S.tab === "c") a.innerHTML = banner + klView();
   else if (S.tab === "o") a.innerHTML = banner + omborView();
@@ -249,6 +251,18 @@ function render(){
   else a.innerHTML = banner + settingsView();
   syncBack();
 }
+
+/* Fondagi yangilanish (bulut) uchun: yozayotgan paytda ekranni qayta chizmaydi, yozilgan matnni saqlaydi */
+var LATER = false;
+function softRender(){
+  var act = document.activeElement, app = $("#app");
+  if (sheetOpen() || (act && app.contains(act) && /^(INPUT|TEXTAREA|SELECT)$/.test(act.tagName))){ LATER = true; return; }
+  var keep = [];
+  [].forEach.call(app.querySelectorAll("input,textarea"), function(i){ if (i.id && i.value !== i.defaultValue) keep.push([i.id, i.value]); });
+  render();
+  keep.forEach(function(k){ var i = document.getElementById(k[0]); if (i) i.value = k[1]; });
+}
+setInterval(function(){ if (LATER) softRender(); }, 1000);
 
 function jamView(){
   var st = S.funds.map(function(f){ return { f: f, s: fstats(f) }; });
@@ -856,23 +870,122 @@ function kassaClick(t){
 
 /* ================= BULUT (Firebase) — telefon + kompyuter bir baza ================= */
 var CLOUD = "https://major-c0b42-default-rtdb.firebaseio.com";
-var CK = "", REV = { kassa: 0, jam: 0, hisob: 0 }, SYNCED = {}, DIRTY = {}, pushing = false, lastOk = "", cloudErr = "", pushT;
+var CK = "", REV = { kassa: 0, jam: 0, hisob: 0 }, SYNCED = {}, pushing = false, lastOk = "", cloudErr = "", pushT;
 var DOCS = ["kassa", "jam", "hisob"];
+/* Yuborilmagan o'zgarishlar (faqat o'zgargan yozuvlar va maydonlar). localStorage da turadi: ilova yopilsa ham yo'qolmaydi.
+   Yozuv ko'rinishi: a = yangi yozuv, s = o'zgargan maydonlar, u = olib tashlangan maydonlar, d = o'chirilgan.
+   Bulutga yuborishda ular bulutdagi ENG YANGI nusxaga qo'shiladi, shuning uchun to'langan/yopilgan/o'chirilgan holat qaytib qolmaydi. */
+var LISTS = { kassa: ["ops", "shifts", "products", "moves", "tabs"], jam: ["funds", "ops"], hisob: ["ops"] };
+var PKEY = "mjpend_v1", PEND = {}, FLY = {}, SNAP = {}, NOTE = {}, pendSaved = false;
 function cloudDirty(name){
   if (!CK) return;
   var d = name === "meta" ? ["jam", "hisob"] : /^j_/.test(name) ? ["jam"] : /^h_/.test(name) ? ["hisob"] : ["kassa"];
-  d.forEach(function(x){ DIRTY[x] = 1; }); schedulePush();
+  d.forEach(function(x){ NOTE[x] = 1; }); Promise.resolve().then(noteAll); schedulePush();
+}
+function catsOf(c){ return { d: ((c && c.d) || []).slice(), r: ((c && c.r) || []).slice() }; }
+function snapOf(n, d){
+  var r = { l: {} }; d = d || {};
+  LISTS[n].forEach(function(k){ var m = r.l[k] = {}; (d[k] || []).forEach(function(x){ m[x.id] = JSON.stringify(x); }); });
+  if (n === "hisob") r.cats = catsOf(d.cats);
+  return r;
+}
+function addEntry(e, f){   // e ustiga keyingi o'zgarish f
+  if (!e || f.a || f.d) return f;
+  if (e.d) return e;
+  var r = { s: Object.assign({}, e.s), u: Object.assign({}, e.u) }; if (e.a) r.a = e.a;
+  Object.keys(f.s || {}).forEach(function(k){ r.s[k] = f.s[k]; delete r.u[k]; });
+  Object.keys(f.u || {}).forEach(function(k){ r.u[k] = 1; delete r.s[k]; });
+  return r;
+}
+function addPend(P, Q){
+  var r = { l: {}, cats: { d: {}, r: {} } };
+  [P, Q].forEach(function(x){
+    if (!x) return;
+    Object.keys(x.l || {}).forEach(function(k){ var m = r.l[k] = r.l[k] || {}; Object.keys(x.l[k]).forEach(function(id){ m[id] = addEntry(m[id], x.l[k][id]); }); });
+    ["d", "r"].forEach(function(k){ Object.assign(r.cats[k], (x.cats && x.cats[k]) || {}); });
+  });
+  return r;
+}
+function pendEmpty(P){
+  if (!P) return true;
+  return !Object.keys(P.l || {}).some(function(k){ return Object.keys(P.l[k]).length; }) && !["d", "r"].some(function(k){ return P.cats && P.cats[k] && Object.keys(P.cats[k]).length; });
+}
+function hasUnsent(){ return DOCS.some(function(n){ return !pendEmpty(PEND[n]) || !pendEmpty(FLY[n]); }); }
+function dirtyDocs(){ return DOCS.filter(function(n){ return !SYNCED[n] || !pendEmpty(PEND[n]); }); }
+function savePend(){
+  var o = { ck: CK, p: {} };
+  DOCS.forEach(function(n){ var x = addPend(FLY[n], PEND[n]); if (!pendEmpty(x)) o.p[n] = x; });
+  try { if (Object.keys(o.p).length) localStorage.setItem(PKEY, JSON.stringify(o)); else localStorage.removeItem(PKEY); pendSaved = true; } catch(e){ pendSaved = false; }
+}
+function loadPend(){
+  PEND = {}; FLY = {};
+  try { var o = JSON.parse(localStorage.getItem(PKEY) || "null"); if (o && o.ck === CK && o.p) PEND = o.p; } catch(e){}
+}
+function noteDoc(n){   // oxirgi holatdan (SNAP) beri nima o'zgardi -> PEND
+  delete NOTE[n];
+  if (!SYNCED[n] || !SNAP[n]) return;
+  var cur = snapOf(n, docData(n)), old = SNAP[n], q = { l: {}, cats: { d: {}, r: {} } };
+  LISTS[n].forEach(function(k){
+    var m = q.l[k] = {}, a = old.l[k], b = cur.l[k];
+    Object.keys(b).forEach(function(id){
+      if (a[id] === undefined){ m[id] = { a: JSON.parse(b[id]) }; return; }
+      if (a[id] === b[id]) return;
+      var x = JSON.parse(a[id]), y = JSON.parse(b[id]), e = { s: {}, u: {} };
+      Object.keys(y).forEach(function(f){ if (JSON.stringify(x[f]) !== JSON.stringify(y[f])) e.s[f] = y[f]; });
+      Object.keys(x).forEach(function(f){ if (!(f in y)) e.u[f] = 1; });
+      if (Object.keys(e.s).length || Object.keys(e.u).length) m[id] = e;
+    });
+    Object.keys(a).forEach(function(id){ if (b[id] === undefined) m[id] = { d: 1 }; });
+  });
+  if (n === "hisob") ["d", "r"].forEach(function(k){
+    cur.cats[k].forEach(function(c){ if (old.cats[k].indexOf(c) < 0) q.cats[k][c] = 1; });
+    old.cats[k].forEach(function(c){ if (cur.cats[k].indexOf(c) < 0) q.cats[k][c] = 0; });
+  });
+  SNAP[n] = cur; PEND[n] = addPend(PEND[n], q); savePend();
+}
+function noteAll(){ Object.keys(NOTE).forEach(noteDoc); }
+function patchRec(r, e){ var c = Object.assign({}, r); Object.assign(c, e.s || {}); Object.keys(e.u || {}).forEach(function(k){ delete c[k]; }); return c; }
+function withPend(n, d, P){   // bulutdagi nusxa + yuborilmagan o'zgarishlar
+  var out = Object.assign({}, d);
+  if (pendEmpty(P)) return out;
+  LISTS[n].forEach(function(k){
+    var E = P.l[k]; if (!E) return;
+    var seen = {}, r = [];
+    (d[k] || []).forEach(function(x){ var e = E[x.id]; if (!e){ r.push(x); return; } seen[x.id] = 1; if (!e.d) r.push(patchRec(x, e)); });
+    Object.keys(E).forEach(function(id){ if (!seen[id] && E[id].a) r.push(patchRec(E[id].a, E[id])); });
+    out[k] = r;
+  });
+  if (n === "hisob"){
+    var c = catsOf(d.cats);
+    ["d", "r"].forEach(function(k){ Object.keys((P.cats && P.cats[k]) || {}).forEach(function(x){ var i = c[k].indexOf(x); if (P.cats[k][x]){ if (i < 0) c[k].push(x); } else if (i >= 0) c[k].splice(i, 1); }); });
+    out.cats = c;
+  }
+  return out;
 }
 function docData(n){
   if (n === "kassa") return { ops: S.k, shifts: S.sh, products: S.pr, moves: S.mv, tabs: S.tabs, settings: S.kset };
   if (n === "hisob") return { ops: S.h, cats: S.cats };
   return { funds: S.funds, ops: S.j };
 }
+function sameObj(old, list){   // ochiq turgan oynalar eski yozuvga havola qiladi: obyektning o'zi saqlanadi, ichi yangilanadi
+  var m = {}; (old || []).forEach(function(x){ m[x.id] = x; });
+  return (list || []).map(function(r){ var o = m[r.id]; if (!o || o === r) return r; Object.keys(o).forEach(function(k){ if (!(k in r)) delete o[k]; }); return Object.assign(o, r); });
+}
 function applyDoc(n, d){
   d = d || {};
-  if (n === "kassa"){ S.k = d.ops || []; S.sh = d.shifts || []; S.pr = d.products || []; S.mv = d.moves || []; S.tabs = d.tabs || []; if (d.settings) S.kset = d.settings; }
-  else if (n === "hisob"){ S.h = d.ops || []; if (d.cats && d.cats.d && d.cats.r) S.cats = d.cats; }
-  else { S.funds = d.funds || []; S.j = d.ops || []; }
+  if (n === "kassa"){ S.k = sameObj(S.k, d.ops); S.sh = sameObj(S.sh, d.shifts); S.pr = sameObj(S.pr, d.products); S.mv = sameObj(S.mv, d.moves); S.tabs = sameObj(S.tabs, d.tabs); if (d.settings) S.kset = d.settings; }
+  else if (n === "hisob"){ S.h = sameObj(S.h, d.ops); if (d.cats && d.cats.d && d.cats.r) S.cats = d.cats; }
+  else { S.funds = sameObj(S.funds, d.funds); S.j = sameObj(S.j, d.ops); }
+  SNAP[n] = snapOf(n, docData(n));
+}
+function adopt(n, v){   // bulutdan kelgan nusxani qabul qilish (v = null: bulutda hali yo'q)
+  if (NOTE[n]) noteDoc(n);
+  if (v && SYNCED[n]) applyDoc(n, withPend(n, v.data, addPend(FLY[n], PEND[n])));
+  else {
+    if (v) mergeInto(n, v.data);
+    SYNCED[n] = 1; SNAP[n] = snapOf(n, v ? v.data : {}); PEND[n] = null; noteDoc(n);
+  }
+  REV[n] = v ? v.rev : 0;
 }
 function uni(a, b){ var seen = {}, r = []; (b || []).forEach(function(x){ seen[x.id] = 1; r.push(x); }); (a || []).forEach(function(x){ if (!seen[x.id]) r.push(x); }); return r; }
 function mergeInto(n, rd){
@@ -894,13 +1007,33 @@ function mergeInto(n, rd){
 function cfetch(path, opt){
   return fetch(CLOUD + "/" + CK + "/" + path + ".json", Object.assign({ cache: "no-store" }, opt || {})).then(function(r){ if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); });
 }
+function craw(path, q, opt){ return fetch(CLOUD + "/" + CK + "/" + path + ".json" + q, Object.assign({ cache: "no-store" }, opt)); }
 function pullDoc(n){ return cfetch(n).then(function(v){ if (!v || !v.json) return null; return { rev: v.rev || 0, data: JSON.parse(v.json) }; }); }
-function pushDoc(n){
-  return cfetch(n + "/rev").then(function(rr){
-    if (rr != null && rr !== REV[n]) return pullDoc(n).then(function(v){ if (v){ mergeInto(n, v.data); REV[n] = v.rev; } });
-  }).then(function(){
-    var rev = Math.max(Date.now(), REV[n] + 1);
-    return cfetch(n, { method: "PUT", body: JSON.stringify({ rev: rev, json: JSON.stringify(docData(n)) }) }).then(function(){ REV[n] = rev; SYNCED[n] = 1; saveRevs(); });
+function pushDoc(n, tries){
+  var tag = null;
+  return craw(n, "?print=silent", { headers: { "X-Firebase-ETag": "true" } }).then(function(r){
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    tag = r.headers.get("ETag"); return cfetch(n + "/rev");
+  }).then(function(rr){
+    if (rr == null) adopt(n, null);
+    else if (!SYNCED[n] || rr !== REV[n]) return pullDoc(n).then(function(v){ if (v && v.rev !== rr) return true; adopt(n, v); });
+  }).then(function(again){
+    if (again) return 412;
+    if (NOTE[n]) noteDoc(n);
+    if (pendEmpty(PEND[n])){ saveRevs(); return 0; }
+    var rev = Math.max(Date.now(), REV[n] + 1), h = tag ? { "if-match": tag } : {};
+    var body = JSON.stringify({ rev: rev, json: JSON.stringify(docData(n)) });
+    FLY[n] = PEND[n]; PEND[n] = null;
+    var back = function(){ PEND[n] = addPend(FLY[n], PEND[n]); FLY[n] = null; savePend(); };
+    return craw(n, "?print=silent", { method: "PUT", headers: h, body: body }).then(function(r){
+      if (r.status === 412){ back(); return 412; }
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      FLY[n] = null; REV[n] = rev; savePend(); saveRevs(); return 0;
+    }).catch(function(e){ if (FLY[n]) back(); throw e; });
+  }).then(function(st){   // 412: shu orada kompyuter yozib ulgurdi, yangi nusxa bilan qaytadan
+    if (st !== 412) return;
+    if ((tries || 0) >= 5) throw new Error("band, qayta uriniladi");
+    return pushDoc(n, (tries || 0) + 1);
   });
 }
 function setStat(ok, e){ if (ok){ var d = new Date(); lastOk = pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()); cloudErr = ""; } else cloudErr = e ? String(e.message || e) : "xato"; var el = $("#cstat"); if (el) el.innerHTML = cstatHtml(); }
@@ -908,10 +1041,10 @@ function schedulePush(){ clearTimeout(pushT); pushT = setTimeout(flush, 700); }
 function flush(){
   if (!CK) return;
   if (pushing){ schedulePush(); return; }
-  var names = DOCS.filter(function(n){ return DIRTY[n]; }); if (!names.length) return;
+  noteAll(); var names = dirtyDocs(); if (!names.length) return;
   pushing = true; var p = Promise.resolve();
-  names.forEach(function(n){ p = p.then(function(){ delete DIRTY[n]; return pushDoc(n); }); });
-  p.then(function(){ setStat(true); if (!sheetOpen()) render(); }, function(e){ names.forEach(function(n){ DIRTY[n] = 1; }); setStat(false, e); setTimeout(schedulePush, 6000); })
+  names.forEach(function(n){ p = p.then(function(){ return pushDoc(n); }); });
+  p.then(function(){ setStat(true); softRender(); }, function(e){ var first = !cloudErr; setStat(false, e); if (first) softRender(); setTimeout(schedulePush, 6000); })
    .then(function(){ pushing = false; });
 }
 function saveRevs(){ try { store.set("cfgrev", JSON.stringify({ rev: REV, sy: SYNCED })); } catch(e){} }
@@ -919,29 +1052,27 @@ function loadCfg(){
   return store.get(["cfg", "cfgrev"]).then(function(v){
     CK = (v.cfg || "").trim();
     try { var r = JSON.parse(v.cfgrev || "{}"); if (r.rev) REV = Object.assign(REV, r.rev); if (r.sy) SYNCED = r.sy; } catch(e){}
-  }, function(){});
+  });
 }
 function connect(){
+  pushing = true;
   return Promise.all(DOCS.map(function(n){ return pullDoc(n).then(function(v){ return { n: n, v: v }; }); })).then(function(rs){
-    rs.forEach(function(x){
-      if (x.v){
-        if (SYNCED[x.n]) applyDoc(x.n, x.v.data); else { mergeInto(x.n, x.v.data); DIRTY[x.n] = 1; }
-        REV[x.n] = x.v.rev; SYNCED[x.n] = 1;
-      } else DIRTY[x.n] = 1;
-    });
-    saveRevs(); ensureDefaults(); S.kmode = livePr().length ? "prod" : "num"; setStat(true); schedulePush();
-  });
+    rs.forEach(function(x){ adopt(x.n, x.v); });
+    pushing = false; saveRevs(); ensureDefaults(); S.kmode = livePr().length ? "prod" : "num"; setStat(true); schedulePush();
+  }).catch(function(e){ pushing = false; throw e; });
 }
 function poll(){
   if (!CK || pushing || document.hidden || !S.ready) return;
-  if (Object.keys(DIRTY).length){ schedulePush(); return; }
+  if (dirtyDocs().length){ schedulePush(); return; }
   Promise.all(DOCS.map(function(n){ return cfetch(n + "/rev").then(function(r){ return [n, r]; }); })).then(function(res){
-    setStat(true);
-    var ch = res.filter(function(x){ return x[1] != null && x[1] !== REV[x[0]] && SYNCED[x[0]]; });
-    if (!ch.length || sheetOpen() || pushing || Object.keys(DIRTY).length) return;
+    var bad = !!cloudErr; setStat(true); if (bad) softRender();
+    var ch = res.filter(function(x){ return x[1] != null && x[1] !== REV[x[0]]; });
+    if (!ch.length || sheetOpen() || pushing) return;
+    var was = ch.map(function(x){ return REV[x[0]]; });
     return Promise.all(ch.map(function(x){ return pullDoc(x[0]); })).then(function(vs){
-      vs.forEach(function(v, i){ if (v){ applyDoc(ch[i][0], v.data); REV[ch[i][0]] = v.rev; } });
-      saveRevs(); render();
+      if (pushing || !CK) return;
+      vs.forEach(function(v, i){ if (v && REV[ch[i][0]] === was[i]) adopt(ch[i][0], v); });
+      saveRevs(); softRender();
     });
   }).catch(function(e){ setStat(false, e); });
 }
@@ -969,10 +1100,10 @@ function cloudClick(t){
   if (c === "set"){
     var k = $("#ckey").value.trim();
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(k)){ toast("Kalit noto'g'ri yozilgan", true); return true; }
-    CK = k; store.set("cfg", k); toast("Ulanmoqda…");
+    CK = k; SYNCED = {}; PEND = {}; FLY = {}; savePend(); store.set("cfg", k); toast("Ulanmoqda…");
     connect().then(function(){ render(); toast("✅ Bulutga ulandi"); }, function(e){ setStat(false, e); render(); toast("Ulanmadi: " + (e.message || e), true); });
   } else if (c === "sync"){ poll(); schedulePush(); toast("Tekshirilmoqda…"); }
-  else if (c === "off"){ CK = ""; store.set("cfg", ""); SYNCED = {}; DIRTY = {}; saveRevs(); render(); toast("Bulut uzildi"); }
+  else if (c === "off"){ CK = ""; store.set("cfg", ""); SYNCED = {}; PEND = {}; FLY = {}; savePend(); saveRevs(); render(); toast("Bulut uzildi"); }
   return true;
 }
 /* ================= KLUB — kompyuterdagi C++ kassani telefondan boshqarish =================
@@ -1335,10 +1466,11 @@ if (tg && tg.BackButton){ try { tg.BackButton.onClick(function(){ if (sheetOpen(
 render();
 function boot(){
   loadCfg().then(loadState).then(function(){
+    if (CK){ loadPend(); DOCS.forEach(function(n){ if (SYNCED[n]) applyDoc(n, withPend(n, docData(n), PEND[n])); }); }
     S.ready = true; render();
     if (CK) return connect().then(function(){ render(); }, function(e){ setStat(false, e); toast("Bulutga ulanib bo'lmadi, telefondagi nusxa ko'rsatilmoqda", true); });
     ensureDefaults(); render();
-  }, function(){ S.ready = true; ensureDefaults(); render(); toast("Ma'lumotni o'qib bo'lmadi. Qayta oching.", true); });
+  }, function(){ S.fail = true; render(); });
 }
 boot();
 window.__S = S; window.__imp = importData;
