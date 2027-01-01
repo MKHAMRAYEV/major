@@ -247,7 +247,7 @@ function render(){
   else if (S.tab === "c") a.innerHTML = banner + klView();
   else if (S.tab === "o") a.innerHTML = banner + omborView();
   else if (S.tab === "j") a.innerHTML = banner + (S.fund ? fundView() : jamView());
-  else if (S.tab === "h") a.innerHTML = banner + hisobView();
+  else if (S.tab === "h") a.innerHTML = banner + (S.hv ? hvView() : hisobView());
   else a.innerHTML = banner + settingsView();
   syncBack();
 }
@@ -322,28 +322,42 @@ function hisobView(){
   h += '<div class="card"><div class="mut">Qoldiq (naqt + karta)</div><div class="big ' + (endN + endK < 0 ? "neg" : "") + '">' + fmt(endN + endK) + '</div>' +
        '<div class="mut" style="margin-top:8px">Oldingi oydan qolgan: <b style="color:var(--txt)">' + fmt(prev.naqt + prev.karta) + '</b></div></div>';
   h += '<div class="grid2"><div class="tile"><span class="mut">💵 Naqt</span><b>' + fmt(endN) + '</b></div><div class="tile"><span class="mut">💳 Karta</span><b>' + fmt(endK) + '</b></div></div>';
-  h += '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:10px"><div class="tile"><span class="mut">Daromad</span><b class="pos" style="font-size:16px">' + fmt(r.d) + '</b></div><div class="tile"><span class="mut">Rasxod</span><b class="neg" style="font-size:16px">' + fmt(r.r) + '</b></div><div class="tile"><span class="mut">Foyda</span><b class="' + (r.foyda < 0 ? "neg" : "pos") + '" style="font-size:16px">' + fmt(r.foyda) + '</b></div></div>';
+  h += '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:10px"><div class="tile" data-hv="d" style="cursor:pointer"><span class="mut">Daromad ›</span><b class="pos" style="font-size:16px">' + fmt(r.d) + '</b></div><div class="tile" data-hv="r" style="cursor:pointer"><span class="mut">Rasxod ›</span><b class="neg" style="font-size:16px">' + fmt(r.r) + '</b></div><div class="tile"><span class="mut">Foyda</span><b class="' + (r.foyda < 0 ? "neg" : "pos") + '" style="font-size:16px">' + fmt(r.foyda) + '</b></div></div>';
   h += '<div class="grid2" style="margin-top:12px"><button class="btn grn" data-h="d">➕ Daromad</button><button class="btn red" data-h="r">➖ Rasxod</button></div>';
-  ["d", "r"].forEach(function(k){
-    var by = {}; list.forEach(function(o){ if (o.kind === k) by[o.cat] = (by[o.cat] || 0) + o.sum; });
-    var names = Object.keys(by).sort(function(a, b){ return by[b] - by[a]; });
-    if (names.length){
-      h += '<h2>' + (k === "d" ? "Daromad" : "Rasxod") + ' - kategoriyalar</h2><div class="card">';
-      names.forEach(function(c){ h += '<div class="cat"><span>' + esc(c) + '</span><b>' + fmt(by[c]) + '</b></div>'; });
-      h += '</div>';
-    }
+  h += '<h2>Rasxod - to\'lov turi</h2><div class="grid2">' + ["naqt", "karta"].map(function(p){
+    return '<div class="tile" data-hv="r" data-hp="' + p + '" style="cursor:pointer"><span class="mut">' + (p === "naqt" ? "💵 Naqt" : "💳 Karta") + ' rasxod ›</span><b class="neg">' + fmt(hsum(list.filter(function(o){ return o.kind === "r" && o.pay === p; })).r) + '</b></div>'; }).join("") + '</div>';
+  h += hcatHtml(list, "d", "") + hcatHtml(list, "r", "");
+  return h + hopsHtml(list);
+}
+/* Hisob-kitob bo'limlari: kategoriya yoki to'lov turini alohida ko'rish. S.hv = { k: "d"/"r", pay: ""/"naqt"/"karta", cat, up } */
+function hcatHtml(list, k, pay){
+  var by = {}, cnt = {}; list.forEach(function(o){ if (o.kind === k){ by[o.cat] = (by[o.cat] || 0) + o.sum; cnt[o.cat] = (cnt[o.cat] || 0) + 1; } });
+  var names = Object.keys(by).sort(function(a, b){ return by[b] - by[a]; }); if (!names.length) return "";
+  return '<h2>' + (k === "d" ? "Daromad" : "Rasxod") + ' - kategoriyalar</h2><div class="card" style="padding:4px 14px">' + names.map(function(c){
+    return '<div class="op" data-hv="' + k + '" data-hp="' + pay + '" data-hc="' + esc(c) + '"><div class="l"><div>' + esc(c) + '</div><div class="mut">' + cnt[c] + ' ta yozuv</div></div><b>' + fmt(by[c]) + ' <span class="mut">›</span></b></div>'; }).join("") + '</div>';
+}
+function hopsHtml(list){
+  var h = '<h2>Yozuvlar</h2>';
+  if (!list.length) return h + '<div class="empty">Bu oyda yozuv yo\'q</div>';
+  h += '<div class="card" style="padding:4px 14px">';
+  list.slice(0, S.more).forEach(function(o){
+    h += '<div class="op" data-hop="' + o.id + '"><div class="l"><div>' + esc(o.cat) + '</div><div class="mut">' + ddmm(o.dt).slice(0, 5) + ' · ' + (o.pay === "naqt" ? "Naqt" : "Karta") + (o.note ? ' · ' + esc(o.note) : '') + '</div></div><b class="' + (o.kind === "d" ? "pos" : "neg") + '">' + (o.kind === "d" ? "+" : "−") + fmt(o.sum) + '</b></div>';
   });
-  h += '<h2>Yozuvlar</h2>';
-  if (!list.length) h += '<div class="empty">Bu oyda yozuv yo\'q</div>';
-  else {
-    h += '<div class="card" style="padding:4px 14px">';
-    list.slice(0, S.more).forEach(function(o){
-      h += '<div class="op" data-hop="' + o.id + '"><div class="l"><div>' + esc(o.cat) + '</div><div class="mut">' + ddmm(o.dt).slice(0, 5) + ' · ' + (o.pay === "naqt" ? "Naqt" : "Karta") + (o.note ? ' · ' + esc(o.note) : '') + '</div></div><b class="' + (o.kind === "d" ? "pos" : "neg") + '">' + (o.kind === "d" ? "+" : "−") + fmt(o.sum) + '</b></div>';
-    });
-    h += '</div>';
-    if (list.length > S.more) h += '<button class="btn ghost" id="more">Yana ko\'rsatish</button>';
-  }
-  return h;
+  h += '</div>';
+  return h + (list.length > S.more ? '<button class="btn ghost" id="more">Yana ko\'rsatish</button>' : '');
+}
+function hvView(){
+  var v = S.hv, y = +S.hm.slice(0, 4), m = +S.hm.slice(5, 7) - 1, cls = v.k === "d" ? "pos" : "neg";
+  var all = S.h.filter(function(o){ return o.dt.slice(0, 7) === S.hm && o.kind === v.k && (!v.cat || o.cat === v.cat); }).sort(function(a, b){ return a.dt < b.dt ? 1 : a.dt > b.dt ? -1 : b.id - a.id; });
+  var list = all.filter(function(o){ return !v.pay || o.pay === v.pay; }), sum = function(l){ return l.reduce(function(a, o){ return a + o.sum; }, 0); };
+  var h = '<button class="back" id="hvback">‹ Orqaga</button><h1 style="margin:6px 0">' + esc(v.cat || (v.k === "d" ? "Daromad" : "Rasxod")).toUpperCase() + '</h1>';
+  h += '<div class="mon"><button id="pm">‹</button><b>' + MONTHS[m] + ' ' + y + '</b><button id="nm">›</button></div>';
+  h += '<div class="seg">' + [["", "Hammasi"], ["naqt", "💵 Naqt"], ["karta", "💳 Karta"]].map(function(p){ return '<button data-hvp="' + p[0] + '" class="' + (v.pay === p[0] ? "on" : "") + '">' + p[1] + '</button>'; }).join("") + '</div>';
+  h += '<div class="card" style="margin-top:10px"><div class="mut">' + (v.cat ? (v.k === "d" ? "Daromad" : "Rasxod") + " · " : "") + (v.pay === "naqt" ? "Naqt" : v.pay === "karta" ? "Karta" : "Jami") + ' · ' + list.length + ' ta yozuv</div><div class="big ' + cls + '">' + fmt(sum(list)) + '</div>';
+  if (!v.pay) h += '<div class="mut" style="margin-top:6px">💵 Naqt: <b style="color:var(--txt)">' + fmt(sum(all.filter(function(o){ return o.pay === "naqt"; }))) + '</b> · 💳 Karta: <b style="color:var(--txt)">' + fmt(sum(all.filter(function(o){ return o.pay === "karta"; }))) + '</b></div>';
+  h += '</div>';
+  if (!v.cat) h += hcatHtml(list, v.k, v.pay);
+  return h + hopsHtml(list);
 }
 
 function settingsView(){
@@ -1434,12 +1448,15 @@ function klClick(t){
 
 /* ================= hodisalar ================= */
 document.addEventListener("click", function(e){
-  var t = e.target.closest("button,[data-fund],[data-jop],[data-hop],[data-kop],[data-ksh],[data-prod],[data-pc],[data-kl]"); if (!t) return;
-  if (t.closest("nav")){ S.tab = t.dataset.t; S.fund = null; S.more = 40; closeSheet(); render(); window.scrollTo(0, 0); return; }
+  var t = e.target.closest("button,[data-fund],[data-jop],[data-hop],[data-kop],[data-ksh],[data-prod],[data-pc],[data-kl],[data-hv]"); if (!t) return;
+  if (t.closest("nav")){ S.tab = t.dataset.t; S.fund = null; S.hv = null; S.more = 40; closeSheet(); render(); window.scrollTo(0, 0); return; }
   if (kassaClick(t)) return;
   if (klClick(t)) return;
   if (t.dataset.fund){ S.fund = t.dataset.fund; S.more = 40; render(); window.scrollTo(0, 0); }
   else if (t.id === "back"){ S.fund = null; render(); }
+  else if (t.dataset.hv){ S.hv = { k: t.dataset.hv, pay: t.dataset.hp || "", cat: t.dataset.hc || "", up: S.hv || null }; S.more = 40; render(); window.scrollTo(0, 0); }
+  else if (t.id === "hvback") hvBack();
+  else if ("hvp" in t.dataset){ S.hv.pay = t.dataset.hvp; S.more = 40; render(); }
   else if (t.id === "newFund") fundSheet(null);
   else if (t.id === "fset") fundSheet(S.fund);
   else if (t.dataset.op) jopSheet(S.fund, t.dataset.op);
@@ -1454,14 +1471,15 @@ document.addEventListener("click", function(e){
   else if (t.dataset.delcat){ var p = t.dataset.delcat.split(":"); S.cats[p[0]].splice(+p[1], 1); saveMeta(); render(); toast("Kategoriya olib tashlandi (eski yozuvlar saqlanadi)"); }
 });
 
+function hvBack(){ S.hv = S.hv.up; S.more = 40; render(); window.scrollTo(0, 0); }
 function syncBack(){
   if (!tg || !tg.BackButton) return;
   try {
-    var need = sheetOpen() || (S.tab === "j" && !!S.fund);
+    var need = sheetOpen() || (S.tab === "j" && !!S.fund) || (S.tab === "h" && !!S.hv);
     if (need) tg.BackButton.show(); else tg.BackButton.hide();
   } catch(e){}
 }
-if (tg && tg.BackButton){ try { tg.BackButton.onClick(function(){ if (sheetOpen()) closeSheet(); else if (S.fund){ S.fund = null; render(); } }); } catch(e){} }
+if (tg && tg.BackButton){ try { tg.BackButton.onClick(function(){ if (sheetOpen()) closeSheet(); else if (S.tab === "h" && S.hv) hvBack(); else if (S.fund){ S.fund = null; render(); } }); } catch(e){} }
 
 render();
 function boot(){
